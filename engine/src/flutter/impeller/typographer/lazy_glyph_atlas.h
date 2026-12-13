@@ -27,6 +27,11 @@ class LazyGlyphAtlas {
 
   void ResetTextFrames();
 
+  /// @brief Evict cached alpha and color glyph atlases to reclaim GPU memory
+  ///        (e.g. under memory pressure). Subsequent frames lazily rebuild
+  ///        the atlas with only the glyphs currently needed.
+  void Clear();
+
   const std::shared_ptr<GlyphAtlas>& CreateOrGetGlyphAtlas(
       Context& context,
       HostBuffer& host_buffer,
@@ -45,6 +50,8 @@ class LazyGlyphAtlas {
     std::shared_ptr<GlyphAtlas> atlas;
 
     void reset();
+
+    void clear(GlyphAtlas::Type type);
   };
 
   AtlasData alpha_data_;

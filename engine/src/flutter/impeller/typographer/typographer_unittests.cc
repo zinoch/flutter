@@ -822,6 +822,46 @@ TEST(TypographerTest, SubpixelGlyphHashIsConsistentWithEquality) {
       map.emplace(SubpixelGlyph(glyph_a, kSubpixel10, red_copy), 0u).second);
 }
 
+TEST_P(TypographerTest, LazyGlyphAtlasClearReleasesAtlasAndRebuilds) {
+  auto data_host_buffer = HostBuffer::Create(
+      GetContext()->GetResourceAllocator(), GetContext()->GetIdleWaiter(),
+      GetContext()->GetCapabilities()->GetMinimumUniformAlignment());
+  SkFont sk_font = flutter::testing::CreateTestFontOfSize(12);
+  auto blob = SkTextBlob::MakeFromString("hello", sk_font);
+  ASSERT_TRUE(blob);
+  auto frame = MakeTextFrameFromTextBlobSkia(blob);
+
+  LazyGlyphAtlas lazy_atlas(TypographerContextSkia::Make());
+  std::weak_ptr<GlyphAtlas> weak_first_atlas;
+  size_t first_generation = 0;
+  {
+    lazy_atlas.AddTextFrame(frame, {0, 0}, Matrix(), {});
+    auto first_atlas = lazy_atlas.CreateOrGetGlyphAtlas(
+        *GetContext(), *data_host_buffer, GlyphAtlas::Type::kAlphaBitmap);
+    ASSERT_NE(first_atlas, nullptr);
+    ASSERT_NE(first_atlas->GetTexture(), nullptr);
+    weak_first_atlas = first_atlas;
+    first_generation = first_atlas->GetAtlasGeneration();
+  }
+
+  // Clearing must drop LazyGlyphAtlas's ownership of the GlyphAtlas object
+  // immediately (not merely replace it on the next draw).
+  EXPECT_FALSE(weak_first_atlas.expired());
+  lazy_atlas.Clear();
+  EXPECT_TRUE(weak_first_atlas.expired());
+
+  // Repeated clears are safe and keep advancing the generation cleanly.
+  lazy_atlas.Clear();
+
+  lazy_atlas.AddTextFrame(frame, {0, 0}, Matrix(), {});
+  auto rebuilt_atlas = lazy_atlas.CreateOrGetGlyphAtlas(
+      *GetContext(), *data_host_buffer, GlyphAtlas::Type::kAlphaBitmap);
+  ASSERT_NE(rebuilt_atlas, nullptr);
+  ASSERT_NE(rebuilt_atlas->GetTexture(), nullptr);
+  EXPECT_GT(rebuilt_atlas->GetAtlasGeneration(), first_generation);
+  EXPECT_EQ(rebuilt_atlas->GetGlyphCount(), 4u);
+}
+
 }  // namespace testing
 }  // namespace impeller
 

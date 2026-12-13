@@ -46,6 +46,11 @@ void LazyGlyphAtlas::ResetTextFrames() {
   color_data_.reset();
 }
 
+void LazyGlyphAtlas::Clear() {
+  alpha_data_.clear(GlyphAtlas::Type::kAlphaBitmap);
+  color_data_.clear(GlyphAtlas::Type::kColorBitmap);
+}
+
 const std::shared_ptr<GlyphAtlas>& LazyGlyphAtlas::CreateOrGetGlyphAtlas(
     Context& context,
     HostBuffer& data_host_buffer,
@@ -83,6 +88,22 @@ LazyGlyphAtlas::AtlasData::~AtlasData() = default;
 void LazyGlyphAtlas::AtlasData::reset() {
   renderable_frames.clear();
   atlas.reset();
+}
+
+void LazyGlyphAtlas::AtlasData::clear(GlyphAtlas::Type type) {
+  renderable_frames.clear();
+  atlas.reset();
+  if (context) {
+    const size_t next_generation =
+        context->GetGlyphAtlas()
+            ? context->GetGlyphAtlas()->GetAtlasGeneration() + 1
+            : 0;
+    context->UpdateRectPacker(nullptr);
+    context->UpdateGlyphAtlas(
+        std::make_shared<GlyphAtlas>(type, next_generation),
+        /*size=*/{0, 0},
+        /*height_adjustment=*/0);
+  }
 }
 
 LazyGlyphAtlas::AtlasData& LazyGlyphAtlas::GetData(GlyphAtlas::Type type) {
