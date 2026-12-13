@@ -1520,6 +1520,9 @@ void ContentContext::RemoveCachedTexture(const flutter::DlImage* image) const {
 
 void ContentContext::ClearCachedTextures() const {
   texture_cache_.clear();
+  if (lazy_glyph_atlas_) {
+    lazy_glyph_atlas_->Clear();
+  }
 }
 
 void ContentContext::ClearRenderTargetCache() const {
