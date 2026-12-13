@@ -1710,7 +1710,7 @@ TEST_P(AiksTest, BackdropGroupUsesCoverageUnionSnapshot) {
   EXPECT_LE(full_sized_targets, 2u);
 }
 
-// Regression test for https://github.com/flutter/flutter/issues/198336.
+// Related to https://github.com/flutter/flutter/issues/198336.
 TEST_P(AiksTest, EdgeTouchingBackdropGroupDifferentSigmasCropTargets) {
   auto image = DlImageImpeller::Make(CreateTextureForFixture("kalimba.jpg"));
 
@@ -1720,14 +1720,15 @@ TEST_P(AiksTest, EdgeTouchingBackdropGroupDifferentSigmasCropTargets) {
   builder.DrawImage(image, DlPoint(0.0, 0.0), DlImageSampling::kNearestNeighbor,
                     &paint);
 
-  // Four full-width 30px-tall grouped backdrop blur bands pinned to the bottom
-  // edge of the 1000x1000 canvas, each with a distinct sigma so the group
-  // cannot collapse to a single shared filtered snapshot.
-  const std::array<Scalar, 4> sigmas = {1.0f, 2.5f, 5.0f, 10.0f};
+  // Five full-width 30px-tall grouped backdrop blur bands pinned to the bottom
+  // edge of the 1000x1000 canvas, each with a distinct sigma (covering 1x,
+  // 1/2x, and 1/4x downsample scales) so the group cannot collapse to a single
+  // shared filtered snapshot.
+  const std::array<Scalar, 5> sigmas = {1.0f, 2.5f, 5.0f, 10.0f, 16.0f};
   for (size_t i = 0; i < sigmas.size(); ++i) {
     builder.Save();
     builder.ClipRect(
-        DlRect::MakeXYWH(0, static_cast<Scalar>(880 + (i * 30)), 1000, 30));
+        DlRect::MakeXYWH(0, static_cast<Scalar>(850 + (i * 30)), 1000, 30));
 
     DlPaint save_paint;
     save_paint.setBlendMode(DlBlendMode::kSrc);
@@ -1743,22 +1744,27 @@ TEST_P(AiksTest, EdgeTouchingBackdropGroupDifferentSigmasCropTargets) {
   auto output = DisplayListToTexture(builder.Build(), {1000, 1000}, renderer);
   EXPECT_TRUE(output);
 
-  // Verify the intermediate blur render targets were cropped to the band
-  // heights rather than allocating full 1000px-tall canvas textures per band.
+  // Verify every intermediate blur render target across all sigmas was cropped
+  // to band height + blur halo (<= 150px) rather than allocating full-parent
+  // (~269px at 1/4x, ~515px at 1/2x, or >= 1000px at 1x) textures.
   auto cache = std::static_pointer_cast<RenderTargetCache>(
       renderer.GetContentContext().GetRenderTargetCache());
-  bool found_cropped_blur_target = false;
+  size_t cropped_blur_targets = 0;
+  size_t uncropped_downsampled_targets = 0;
   size_t full_height_targets = 0;
   for (auto it = cache->GetRenderTargetDataBegin();
        it != cache->GetRenderTargetDataEnd(); ++it) {
     ISize size = it->render_target.GetRenderTargetSize();
     if (size.height >= 1000) {
       full_height_targets++;
-    } else if (size.height > 0 && size.height <= 150) {
-      found_cropped_blur_target = true;
+    } else if (size.height > 150) {
+      uncropped_downsampled_targets++;
+    } else if (size.height > 0) {
+      cropped_blur_targets++;
     }
   }
-  EXPECT_TRUE(found_cropped_blur_target);
+  EXPECT_GT(cropped_blur_targets, 0u);
+  EXPECT_EQ(uncropped_downsampled_targets, 0u);
   // Only the root pass / flipped backdrop textures are full height (at most 2);
   // each band's blur subpasses are cropped to the clipped band + blur halo.
   EXPECT_LE(full_height_targets, 2u);

@@ -304,19 +304,19 @@ DownsamplePassArgs CalculateDownsamplePassArgs(
       ISize(ceil(full_downsampled_size.x), ceil(full_downsampled_size.y));
 
   std::optional<Rect> snapshot_coverage = input_snapshot.GetCoverage();
-  if (input_snapshot.transform.Equals(snapshot_entity.GetTransform()) &&
+  if (input_snapshot.transform.IsTranslationOnly() &&
+      input_snapshot.transform.Equals(snapshot_entity.GetTransform()) &&
       source_expanded_coverage_hint.has_value() &&
       snapshot_coverage.has_value() && !snapshot_coverage->IsEmpty()) {
-    // If the snapshot's transform matches the snapshot entity and we have a
-    // coverage hint that crops the padded snapshot coverage, that means the
-    // coverage hint was ignored when creating the snapshot (typically for a
-    // backdrop image filter), so trim out only the needed region in the
-    // down-sample pass. Intersecting with padded_snapshot_coverage allows
-    // edge-touching backdrop filters (whose blur halo extends past
-    // snapshot_coverage) to crop the parent texture instead of blurring the
-    // entire parent pass.
-    Rect padded_snapshot_coverage =
-        source_rect_padded.TransformBounds(input_snapshot.transform);
+    // If the snapshot's transform is translation-only and matches the snapshot
+    // entity, and we have a coverage hint that crops the padded snapshot
+    // coverage, that means the coverage hint was ignored when creating the
+    // snapshot (typically for a backdrop image filter), so trim out only the
+    // needed region in the down-sample pass. Intersecting with
+    // padded_snapshot_coverage allows edge-touching backdrop filters (whose
+    // blur halo extends past snapshot_coverage) to crop the parent texture
+    // instead of blurring the entire parent pass.
+    Rect padded_snapshot_coverage = snapshot_coverage->Expand(padding);
     std::optional<Rect> cropped_coverage =
         source_expanded_coverage_hint->Intersection(padded_snapshot_coverage);
     if (cropped_coverage.has_value() && !cropped_coverage->IsEmpty() &&
