@@ -404,6 +404,27 @@ TEST_F(FlEngineTest, OnPreEngineRestart) {
   EXPECT_EQ(count, 1);
 }
 
+TEST_F(FlEngineTest, DartOldGenHeapSizeDefaultsToVMDefault) {
+  int64_t dart_old_gen_heap_size = 0;
+  bool called = false;
+  fl_engine_get_embedder_api(engine)->Initialize = MOCK_ENGINE_PROC(
+      Initialize, ([&dart_old_gen_heap_size, &called](
+                       size_t version, const FlutterRendererConfig* config,
+                       const FlutterProjectArgs* args, void* user_data,
+                       FLUTTER_API_SYMBOL(FlutterEngine)* engine_out) {
+        called = true;
+        dart_old_gen_heap_size = args->dart_old_gen_heap_size;
+        return kSuccess;
+      }));
+  fl_engine_get_embedder_api(engine)->RunInitialized =
+      MOCK_ENGINE_PROC(RunInitialized, ([](auto engine) { return kSuccess; }));
+
+  StartEngine();
+
+  EXPECT_TRUE(called);
+  EXPECT_EQ(dart_old_gen_heap_size, -1);
+}
+
 TEST_F(FlEngineTest, DartEntrypointArgs) {
   GPtrArray* args_array = g_ptr_array_new();
   g_ptr_array_add(args_array, const_cast<char*>("arg_one"));

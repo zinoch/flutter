@@ -4316,6 +4316,44 @@ TEST_F(EmbedderTest, PlatformThreadIsolatesWithCustomPlatformTaskRunner) {
   ASSERT_EQ(platform_thread_id, ffi_call_thread_id);
 }
 
+TEST_F(EmbedderTest, OldGenHeapSizePrecedence) {
+  auto launch_and_get_old_gen_heap_size = [&](const std::string& cli_arg,
+                                              int64_t struct_value) -> int64_t {
+    auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
+    EmbedderConfigBuilder builder(context);
+    builder.SetSurface(DlISize(1, 1));
+    if (!cli_arg.empty()) {
+      builder.AddCommandLineArgument(cli_arg);
+    }
+    builder.GetProjectArgs().dart_old_gen_heap_size = struct_value;
+    auto engine = builder.LaunchEngine();
+    EXPECT_TRUE(engine.is_valid());
+    if (!engine.is_valid()) {
+      return -999;
+    }
+    return ToEmbedderEngine(engine.get())
+        ->GetShell()
+        .GetSettings()
+        .old_gen_heap_size;
+  };
+
+  // Zero-initialized FlutterProjectArgs (0) must not clobber
+  // --old-gen-heap-size.
+  EXPECT_EQ(launch_and_get_old_gen_heap_size("--old-gen-heap-size=128", 0),
+            128);
+  // Explicit VM-default (-1) must not clobber --old-gen-heap-size.
+  EXPECT_EQ(launch_and_get_old_gen_heap_size("--old-gen-heap-size=128", -1),
+            128);
+  // Explicit CLI unlimited (0) is honored when struct field is -1.
+  EXPECT_EQ(launch_and_get_old_gen_heap_size("--old-gen-heap-size=0", -1), 0);
+  // Explicit positive struct value overrides --old-gen-heap-size.
+  EXPECT_EQ(launch_and_get_old_gen_heap_size("--old-gen-heap-size=128", 256),
+            256);
+  // Without CLI flag, -1 selects the Dart VM default and 0 preserves unlimited.
+  EXPECT_EQ(launch_and_get_old_gen_heap_size("", -1), -1);
+  EXPECT_EQ(launch_and_get_old_gen_heap_size("", 0), 0);
+}
+
 }  // namespace testing
 }  // namespace flutter
 

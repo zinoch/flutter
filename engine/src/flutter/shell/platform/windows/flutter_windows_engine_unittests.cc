@@ -213,6 +213,7 @@ TEST_F(FlutterWindowsEngineTest, RunDoesExpectedInitialization) {
         // Spot-check arguments.
         EXPECT_NE(args->assets_path, nullptr);
         EXPECT_NE(args->icu_data_path, nullptr);
+        EXPECT_EQ(args->dart_old_gen_heap_size, -1);
         EXPECT_EQ(args->dart_entrypoint_argc, 2U);
         EXPECT_EQ(strcmp(args->dart_entrypoint_argv[0], "arg1"), 0);
         EXPECT_EQ(strcmp(args->dart_entrypoint_argv[1], "arg2"), 0);

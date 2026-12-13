@@ -727,6 +727,7 @@ static void SetThreadPriority(FlutterThreadPriority priority) {
   };
   flutterArguments.custom_dart_entrypoint = entrypoint.UTF8String;
   flutterArguments.shutdown_dart_vm_when_done = true;
+  flutterArguments.dart_old_gen_heap_size = -1;
   flutterArguments.dart_entrypoint_argc = dartEntrypointArgs.size();
   flutterArguments.dart_entrypoint_argv = dartEntrypointArgs.data();
   flutterArguments.root_isolate_create_callback = _project.rootIsolateCreateCallback;

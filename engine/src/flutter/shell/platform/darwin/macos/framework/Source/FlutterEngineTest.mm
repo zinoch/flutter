@@ -310,6 +310,7 @@ TEST_F(FlutterEngineTest, CanToggleAccessibility) {
       Initialize, ([&update_semantics_callback, &original_init](
                        size_t version, const FlutterRendererConfig* config,
                        const FlutterProjectArgs* args, void* user_data, auto engine_out) {
+        EXPECT_EQ(args->dart_old_gen_heap_size, -1);
         update_semantics_callback = args->update_semantics_callback2;
         return original_init(version, config, args, user_data, engine_out);
       }));
