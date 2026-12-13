@@ -635,7 +635,9 @@ InferVulkanPlatformViewCreationCallback(
     std::unique_ptr<flutter::EmbedderExternalViewEmbedder>
         external_view_embedder,
     bool enable_impeller,
-    impeller::Flags impeller_flags) {
+    impeller::Flags impeller_flags,
+    const std::string& persistent_cache_path,
+    bool is_persistent_cache_read_only) {
   if (config->type != kVulkan) {
     return nullptr;
   }
@@ -688,6 +690,29 @@ InferVulkanPlatformViewCreationCallback(
             .present_image = vulkan_present_image_callback,
     };
 
+    fml::UniqueFD cache_directory;
+    if (!persistent_cache_path.empty()) {
+      cache_directory = fml::OpenDirectory(persistent_cache_path.c_str(),
+                                           /*create_if_necessary=*/false,
+                                           fml::FilePermission::kRead);
+      if (!cache_directory.is_valid() && !is_persistent_cache_read_only) {
+        // Create the directory with read/write permissions if it does not
+        // exist yet, then re-open with kRead so Windows does not hold an
+        // exclusive share lock on the directory handle.
+        fml::UniqueFD created_dir = fml::OpenDirectory(
+            persistent_cache_path.c_str(),
+            /*create_if_necessary=*/true, fml::FilePermission::kReadWrite);
+        if (created_dir.is_valid()) {
+          created_dir.reset();
+          cache_directory = fml::OpenDirectory(persistent_cache_path.c_str(),
+                                               /*create_if_necessary=*/false,
+                                               fml::FilePermission::kRead);
+        }
+      }
+    } else {
+      cache_directory = fml::paths::GetCachesDirectory();
+    }
+
     std::unique_ptr<flutter::EmbedderSurfaceVulkanImpeller> embedder_surface =
         std::make_unique<flutter::EmbedderSurfaceVulkanImpeller>(
             config->vulkan.version, vk_instance,
@@ -699,7 +724,8 @@ InferVulkanPlatformViewCreationCallback(
             static_cast<VkDevice>(config->vulkan.device),
             config->vulkan.queue_family_index,
             static_cast<VkQueue>(config->vulkan.queue), vulkan_dispatch_table,
-            view_embedder, impeller_flags);
+            view_embedder, impeller_flags, std::move(cache_directory),
+            is_persistent_cache_read_only);
 
     return fml::MakeCopyable(
         [embedder_surface = std::move(embedder_surface),
@@ -836,7 +862,9 @@ InferPlatformViewCreationCallback(
     std::unique_ptr<flutter::EmbedderExternalViewEmbedder>
         external_view_embedder,
     bool enable_impeller,
-    impeller::Flags impeller_flags) {
+    impeller::Flags impeller_flags,
+    const std::string& persistent_cache_path,
+    bool is_persistent_cache_read_only) {
   if (config == nullptr) {
     return nullptr;
   }
@@ -857,7 +885,8 @@ InferPlatformViewCreationCallback(
     case kVulkan:
       return InferVulkanPlatformViewCreationCallback(
           config, user_data, platform_dispatch_table,
-          std::move(external_view_embedder), enable_impeller, impeller_flags);
+          std::move(external_view_embedder), enable_impeller, impeller_flags,
+          persistent_cache_path, is_persistent_cache_read_only);
     default:
       return nullptr;
   }
@@ -2241,14 +2270,19 @@ FlutterEngineResult FlutterEngineInitialize(size_t version,
     icu_data_path = SAFE_ACCESS(args, icu_data_path, nullptr);
   }
 
-#if !SLIMPELLER
+  std::string persistent_cache_path;
   if (SAFE_ACCESS(args, persistent_cache_path, nullptr) != nullptr) {
-    std::string persistent_cache_path =
-        SAFE_ACCESS(args, persistent_cache_path, nullptr);
+    persistent_cache_path = SAFE_ACCESS(args, persistent_cache_path, nullptr);
+  }
+  const bool is_persistent_cache_read_only =
+      SAFE_ACCESS(args, is_persistent_cache_read_only, false);
+
+#if !SLIMPELLER
+  if (!persistent_cache_path.empty()) {
     flutter::PersistentCache::SetCacheDirectoryPath(persistent_cache_path);
   }
 
-  if (SAFE_ACCESS(args, is_persistent_cache_read_only, false)) {
+  if (is_persistent_cache_read_only) {
     flutter::PersistentCache::gIsReadOnly = true;
   }
 #endif  //  !SLIMPELLER
@@ -2496,7 +2530,8 @@ FlutterEngineResult FlutterEngineInitialize(size_t version,
   auto on_create_platform_view = InferPlatformViewCreationCallback(
       config, user_data, platform_dispatch_table,
       std::move(external_view_embedder_result.value()),
-      settings.enable_impeller, impeller_flags);
+      settings.enable_impeller, impeller_flags, persistent_cache_path,
+      is_persistent_cache_read_only);
 
   if (!on_create_platform_view) {
     return LOG_EMBEDDER_ERROR(

@@ -157,5 +157,45 @@ TEST(SurfaceContextVK, TeardownSwapchainPersistsDirtyPipelineCache) {
   surface_context.Shutdown();
 }
 
+TEST(SurfaceContextVK, ReadOnlyCacheDirectoryDoesNotPersistPipelineCache) {
+  SetSwapchainImageSize({100, 100});
+  fml::ScopedTemporaryDirectory temp_dir;
+  std::shared_ptr<ContextVK> context =
+      MockVulkanContextBuilder()
+          .SetSettingsCallback([&temp_dir](ContextVK::Settings& settings) {
+            settings.cache_directory = fml::Duplicate(temp_dir.fd().get());
+            settings.cache_directory_read_only = true;
+          })
+          .Build();
+  ASSERT_NE(context, nullptr);
+
+  SurfaceContextVK surface_context(context);
+  EXPECT_TRUE(
+      surface_context.SetWindowSurface(CreateSurface(*context), {100, 100}));
+  EXPECT_NE(surface_context.AcquireNextSurface(), nullptr);
+
+  PipelineDescriptor desc;
+  desc.SetVertexDescriptor(std::make_shared<VertexDescriptor>());
+  auto pipeline = surface_context.GetPipelineLibrary()
+                      ->GetPipeline(desc, /*async=*/false)
+                      .Get();
+  ASSERT_NE(pipeline, nullptr);
+
+  auto pso_cache =
+      PipelineLibraryVK::Cast(*context->GetPipelineLibrary()).GetPSOCache();
+  ASSERT_NE(pso_cache, nullptr);
+  EXPECT_TRUE(pso_cache->IsReadOnly());
+
+  surface_context.TeardownSwapchain();
+  pso_cache->PersistCacheToDisk();
+
+  auto functions = GetMockVulkanFunctions(context->GetDevice());
+  EXPECT_EQ(std::count(functions->begin(), functions->end(),
+                       "vkGetPipelineCacheData"),
+            0);
+  EXPECT_FALSE(fml::FileExists(temp_dir.fd(), "flutter.impeller.vkcache"));
+  surface_context.Shutdown();
+}
+
 }  // namespace testing
 }  // namespace impeller

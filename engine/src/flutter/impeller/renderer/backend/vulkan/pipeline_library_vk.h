@@ -35,14 +35,16 @@ class PipelineLibraryVK final
   ///        the pipeline cache.
   void DidAcquireSurfaceFrame();
 
-  /// @brief Asynchronously persists the Vulkan pipeline cache to disk if
-  ///        pipelines have been created since the last persist was posted.
+  /// @brief Persists the Vulkan pipeline cache to disk if pipelines have been
+  ///        created since the last persist.
   ///
-  ///        Called from `DidAcquireSurfaceFrame` and
-  ///        `SurfaceContextVK::TeardownSwapchain` (on the raster thread in
-  ///        Flutter). The persist itself is posted to the context's concurrent
-  ///        worker threads (see `PipelineCacheVK::PersistCacheToDisk`).
-  void PersistPipelineCacheToDisk();
+  ///        Called from `DidAcquireSurfaceFrame`,
+  ///        `SurfaceContextVK::TeardownSwapchain`, and
+  ///        `GPUSurfaceVulkanImpeller::~GPUSurfaceVulkanImpeller` (on the
+  ///        raster thread in Flutter). When `async` is true, the persist is
+  ///        posted to the context's concurrent worker threads (see
+  ///        `PipelineCacheVK::PersistCacheToDisk`).
+  void PersistPipelineCacheToDisk(bool async = true);
 
   const std::shared_ptr<PipelineCacheVK>& GetPSOCache() const;
 
@@ -70,7 +72,8 @@ class PipelineLibraryVK final
       const std::shared_ptr<DeviceHolderVK>& device_holder,
       std::shared_ptr<const Capabilities> caps,
       fml::UniqueFD cache_directory,
-      std::shared_ptr<fml::ConcurrentTaskRunner> worker_task_runner);
+      std::shared_ptr<fml::ConcurrentTaskRunner> worker_task_runner,
+      bool is_cache_read_only = false);
 
   // |PipelineLibrary|
   bool IsValid() const override;

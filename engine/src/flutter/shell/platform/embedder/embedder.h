@@ -2749,15 +2749,18 @@ typedef struct {
   FlutterUpdateSemanticsCustomActionCallback
       update_semantics_custom_action_callback;
   /// Path to a directory used to store data that is cached across runs of a
-  /// Flutter application (such as compiled shader programs used by Skia).
-  /// This is optional.  The string must be NULL terminated.
+  /// Flutter application (such as compiled shader programs used by Skia or
+  /// Impeller's Vulkan pipeline cache). This is optional; if null or empty, the
+  /// engine falls back to the platform caches directory when available. The
+  /// string must be NULL terminated.
   ///
   // This is different from the cache-path-dir argument defined in switches.h,
   // which is used in `flutter::Settings` as `temp_directory_path`.
   const char* persistent_cache_path;
 
-  /// If true, the engine would only read the existing cache, but not write new
-  /// ones.
+  /// If true, the engine will only read existing cached shader/pipeline data
+  /// from `persistent_cache_path` (or the platform caches directory) and will
+  /// not write new cache files to disk.
   bool is_persistent_cache_read_only;
 
   /// A callback that gets invoked by the engine when it attempts to wait for a

@@ -14,6 +14,7 @@
 #include "impeller/display_list/dl_dispatcher.h"
 #include "impeller/renderer/backend/vulkan/command_buffer_vk.h"
 #include "impeller/renderer/backend/vulkan/context_vk.h"
+#include "impeller/renderer/backend/vulkan/pipeline_library_vk.h"
 #include "impeller/renderer/backend/vulkan/surface_context_vk.h"
 #include "impeller/renderer/backend/vulkan/swapchain/surface_vk.h"
 #include "impeller/renderer/backend/vulkan/swapchain/transients_cache_vk.h"
@@ -45,7 +46,14 @@ GPUSurfaceVulkanImpeller::GPUSurfaceVulkanImpeller(
 }
 
 // |Surface|
-GPUSurfaceVulkanImpeller::~GPUSurfaceVulkanImpeller() = default;
+GPUSurfaceVulkanImpeller::~GPUSurfaceVulkanImpeller() {
+  if (delegate_ != nullptr && impeller_context_) {
+    if (auto pipeline_library = impeller_context_->GetPipelineLibrary()) {
+      impeller::PipelineLibraryVK::Cast(*pipeline_library)
+          .PersistPipelineCacheToDisk(/*async=*/false);
+    }
+  }
+}
 
 // |Surface|
 bool GPUSurfaceVulkanImpeller::IsValid() {
@@ -66,6 +74,15 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceVulkanImpeller::AcquireFrame(
   // holding those pools for the life of the engine.
   if (impeller_context_) {
     impeller_context_->DisposeThreadLocalCachedResources();
+    if (delegate_ != nullptr) {
+      // When an embedder delegate owns presentation, SurfaceContextVK is not
+      // used, so notify the pipeline library here for periodic cache
+      // persistence (covering both direct and compositor-owned presentation).
+      if (auto pipeline_library = impeller_context_->GetPipelineLibrary()) {
+        impeller::PipelineLibraryVK::Cast(*pipeline_library)
+            .DidAcquireSurfaceFrame();
+      }
+    }
   }
 
   // Nothing to acquire or present when an external view embedder owns

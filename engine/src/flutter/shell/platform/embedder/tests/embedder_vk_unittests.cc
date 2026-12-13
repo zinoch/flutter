@@ -15,6 +15,7 @@
 #include "embedder.h"
 #include "embedder_engine.h"
 #include "flutter/fml/closure.h"
+#include "flutter/fml/file.h"
 #include "flutter/fml/synchronization/count_down_latch.h"
 #include "flutter/fml/synchronization/waitable_event.h"
 #include "flutter/fml/task_runner.h"
@@ -64,11 +65,15 @@ struct VulkanProcInfo {
   PFN_vkGetDeviceProcAddr get_device_proc_addr = nullptr;
   PFN_vkQueueSubmit queue_submit_proc_addr = nullptr;
   PFN_vkCmdPipelineBarrier cmd_pipeline_barrier_proc_addr = nullptr;
+  PFN_vkCreatePipelineCache create_pipeline_cache_proc_addr = nullptr;
+  PFN_vkGetPipelineCacheData get_pipeline_cache_data_proc_addr = nullptr;
   bool did_call_queue_submit = false;
   // Image barriers recorded into VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL.
   // Impeller records barriers on worker and IO threads as well as the raster
   // thread.
   std::atomic<int> color_attachment_optimal_barriers = 0;
+  std::atomic<int> get_pipeline_cache_data_calls = 0;
+  std::atomic<size_t> last_pipeline_cache_initial_data_size = 0;
 
   // `std::atomic` is not assignable, so this stands in for `= {}`.
   void Reset() {
@@ -76,8 +81,12 @@ struct VulkanProcInfo {
     get_device_proc_addr = nullptr;
     queue_submit_proc_addr = nullptr;
     cmd_pipeline_barrier_proc_addr = nullptr;
+    create_pipeline_cache_proc_addr = nullptr;
+    get_pipeline_cache_data_proc_addr = nullptr;
     did_call_queue_submit = false;
     color_attachment_optimal_barriers = 0;
+    get_pipeline_cache_data_calls = 0;
+    last_pipeline_cache_initial_data_size = 0;
   }
 };
 
@@ -119,6 +128,29 @@ void CmdPipelineBarrier(VkCommandBuffer command_buffer,
       image_memory_barriers);
 }
 
+VkResult CreatePipelineCache(VkDevice device,
+                             const VkPipelineCacheCreateInfo* pCreateInfo,
+                             const VkAllocationCallbacks* pAllocator,
+                             VkPipelineCache* pPipelineCache) {
+  FML_DCHECK(g_vulkan_proc_info.create_pipeline_cache_proc_addr != nullptr);
+  if (pCreateInfo != nullptr) {
+    g_vulkan_proc_info.last_pipeline_cache_initial_data_size =
+        pCreateInfo->initialDataSize;
+  }
+  return g_vulkan_proc_info.create_pipeline_cache_proc_addr(
+      device, pCreateInfo, pAllocator, pPipelineCache);
+}
+
+VkResult GetPipelineCacheData(VkDevice device,
+                              VkPipelineCache pipelineCache,
+                              size_t* pDataSize,
+                              void* pData) {
+  FML_DCHECK(g_vulkan_proc_info.get_pipeline_cache_data_proc_addr != nullptr);
+  g_vulkan_proc_info.get_pipeline_cache_data_calls++;
+  return g_vulkan_proc_info.get_pipeline_cache_data_proc_addr(
+      device, pipelineCache, pDataSize, pData);
+}
+
 PFN_vkVoidFunction GetDeviceProcAddr(VkDevice device, const char* pName) {
   FML_DCHECK(g_vulkan_proc_info.get_device_proc_addr != nullptr);
   if (std::strcmp(pName, "vkQueueSubmit") == 0) {
@@ -126,6 +158,18 @@ PFN_vkVoidFunction GetDeviceProcAddr(VkDevice device, const char* pName) {
         reinterpret_cast<PFN_vkQueueSubmit>(
             g_vulkan_proc_info.get_device_proc_addr(device, pName));
     return reinterpret_cast<PFN_vkVoidFunction>(QueueSubmit);
+  }
+  if (std::strcmp(pName, "vkCreatePipelineCache") == 0) {
+    g_vulkan_proc_info.create_pipeline_cache_proc_addr =
+        reinterpret_cast<PFN_vkCreatePipelineCache>(
+            g_vulkan_proc_info.get_device_proc_addr(device, pName));
+    return reinterpret_cast<PFN_vkVoidFunction>(CreatePipelineCache);
+  }
+  if (std::strcmp(pName, "vkGetPipelineCacheData") == 0) {
+    g_vulkan_proc_info.get_pipeline_cache_data_proc_addr =
+        reinterpret_cast<PFN_vkGetPipelineCacheData>(
+            g_vulkan_proc_info.get_device_proc_addr(device, pName));
+    return reinterpret_cast<PFN_vkVoidFunction>(GetPipelineCacheData);
   }
   return g_vulkan_proc_info.get_device_proc_addr(device, pName);
 }
@@ -147,6 +191,18 @@ PFN_vkVoidFunction GetInstanceProcAddr(VkInstance instance, const char* pName) {
         reinterpret_cast<PFN_vkCmdPipelineBarrier>(
             g_vulkan_proc_info.get_instance_proc_addr(instance, pName));
     return reinterpret_cast<PFN_vkVoidFunction>(CmdPipelineBarrier);
+  }
+  if (std::strcmp(pName, "vkCreatePipelineCache") == 0) {
+    g_vulkan_proc_info.create_pipeline_cache_proc_addr =
+        reinterpret_cast<PFN_vkCreatePipelineCache>(
+            g_vulkan_proc_info.get_instance_proc_addr(instance, pName));
+    return reinterpret_cast<PFN_vkVoidFunction>(CreatePipelineCache);
+  }
+  if (std::strcmp(pName, "vkGetPipelineCacheData") == 0) {
+    g_vulkan_proc_info.get_pipeline_cache_data_proc_addr =
+        reinterpret_cast<PFN_vkGetPipelineCacheData>(
+            g_vulkan_proc_info.get_instance_proc_addr(instance, pName));
+    return reinterpret_cast<PFN_vkVoidFunction>(GetPipelineCacheData);
   }
   if (std::strcmp(pName, "vkGetDeviceProcAddr") == 0) {
     g_vulkan_proc_info.get_device_proc_addr =
@@ -175,6 +231,12 @@ static_assert(
 static_assert(
     CheckSameSignature<decltype(CmdPipelineBarrier),
                        std::remove_pointer_t<PFN_vkCmdPipelineBarrier>>::value);
+static_assert(CheckSameSignature<
+              decltype(CreatePipelineCache),
+              std::remove_pointer_t<PFN_vkCreatePipelineCache>>::value);
+static_assert(CheckSameSignature<
+              decltype(GetPipelineCacheData),
+              std::remove_pointer_t<PFN_vkGetPipelineCacheData>>::value);
 }  // namespace
 
 // Hands the engine GetInstanceProcAddr above in place of the real
@@ -1222,6 +1284,64 @@ TEST_F(EmbedderTest, CanSwapOutVulkanCallsWithImpeller) {
       << "no frame reached the compositor";
   engine.reset();
   EXPECT_TRUE(g_vulkan_proc_info.did_call_queue_submit);
+}
+
+/// Verifies that `FlutterProjectArgs.persistent_cache_path` and
+/// `is_persistent_cache_read_only` wire through to Impeller's Vulkan pipeline
+/// cache: a writable launch persists `flutter.impeller.vkcache` on teardown,
+/// and a subsequent read-only launch loads that cache into
+/// `vkCreatePipelineCache` without writing back to disk.
+TEST_F(EmbedderTest, ImpellerVulkanPersistsAndReadsPipelineCache) {
+  fml::ScopedTemporaryDirectory temp_dir;
+  fml::ScopedCleanupClosure reset_proc_info([] { g_vulkan_proc_info.Reset(); });
+
+  auto& context =
+      static_cast<EmbedderTestContextVulkan&>(GetVulkanImpellerContext());
+  context.SetVulkanInstanceProcAddressCallback(SwapInInstanceProcAddr);
+
+  EmbedderConfigBuilder builder(context);
+  builder.GetProjectArgs().persistent_cache_path = temp_dir.path().c_str();
+  builder.SetDartEntrypoint("render_impeller_test");
+  builder.SetSurface(DlISize(800, 600));
+  builder.SetCompositor();
+  builder.SetRenderTargetType(
+      EmbedderTestBackingStoreProducer::RenderTargetType::kVulkanImage);
+
+  auto render_one_frame = [&](bool read_only) {
+    builder.GetProjectArgs().is_persistent_cache_read_only = read_only;
+
+    fml::AutoResetWaitableEvent latch;
+    context.GetCompositor().SetNextPresentCallback(
+        [&](FlutterViewId view_id, const FlutterLayer** layers,
+            size_t layers_count) { latch.Signal(); });
+
+    auto engine = builder.LaunchEngine();
+    ASSERT_TRUE(engine.is_valid());
+
+    FlutterWindowMetricsEvent event = {};
+    event.struct_size = sizeof(event);
+    event.width = 800;
+    event.height = 600;
+    event.pixel_ratio = 1.0;
+    ASSERT_EQ(FlutterEngineSendWindowMetricsEvent(engine.get(), &event),
+              kSuccess);
+
+    ASSERT_FALSE(latch.WaitWithTimeout(fml::TimeDelta::FromSeconds(30)))
+        << "no frame reached the compositor";
+    engine.reset();
+  };
+
+  render_one_frame(/*read_only=*/false);
+  EXPECT_GT(g_vulkan_proc_info.get_pipeline_cache_data_calls.load(), 0);
+  EXPECT_TRUE(fml::FileExists(temp_dir.fd(), "flutter.impeller.vkcache"));
+
+  g_vulkan_proc_info.get_pipeline_cache_data_calls = 0;
+  g_vulkan_proc_info.last_pipeline_cache_initial_data_size = 0;
+
+  render_one_frame(/*read_only=*/true);
+  EXPECT_GT(g_vulkan_proc_info.last_pipeline_cache_initial_data_size.load(),
+            0u);
+  EXPECT_EQ(g_vulkan_proc_info.get_pipeline_cache_data_calls.load(), 0);
 }
 
 #endif  // IMPELLER_SUPPORTS_RENDERING

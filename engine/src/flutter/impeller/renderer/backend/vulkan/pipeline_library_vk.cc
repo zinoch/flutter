@@ -21,11 +21,13 @@ PipelineLibraryVK::PipelineLibraryVK(
     const std::shared_ptr<DeviceHolderVK>& device_holder,
     std::shared_ptr<const Capabilities> caps,
     fml::UniqueFD cache_directory,
-    std::shared_ptr<fml::ConcurrentTaskRunner> worker_task_runner)
+    std::shared_ptr<fml::ConcurrentTaskRunner> worker_task_runner,
+    bool is_cache_read_only)
     : device_holder_(device_holder),
       pso_cache_(std::make_shared<PipelineCacheVK>(std::move(caps),
                                                    device_holder,
-                                                   std::move(cache_directory))),
+                                                   std::move(cache_directory),
+                                                   is_cache_read_only)),
       worker_task_runner_(std::move(worker_task_runner)),
       compile_queue_(PipelineCompileQueueVulkan::Create(worker_task_runner_)) {
   FML_DCHECK(worker_task_runner_);
@@ -293,8 +295,15 @@ void PipelineLibraryVK::DidAcquireSurfaceFrame() {
   }
 }
 
-void PipelineLibraryVK::PersistPipelineCacheToDisk() {
+void PipelineLibraryVK::PersistPipelineCacheToDisk(bool async) {
+  if (!pso_cache_ || pso_cache_->IsReadOnly()) {
+    return;
+  }
   if (!cache_dirty_.exchange(false)) {
+    return;
+  }
+  if (!async) {
+    pso_cache_->PersistCacheToDisk();
     return;
   }
   worker_task_runner_->PostTask(
