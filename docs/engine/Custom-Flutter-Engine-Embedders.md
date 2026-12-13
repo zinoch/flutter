@@ -33,6 +33,24 @@ Unless `--disable-vm-service` is passed in `FlutterProjectArgs.command_line_argv
   You can override the search paths with `--aot-vmservice-shared-library-name`.
 * **Release**: The Dart VM service is disabled in release builds, so no VM service snapshot artifacts are required.
 
+## Memory Management
+
+Custom embedders running on memory-constrained devices can coordinate with the engine and Dart VM using the embedder API:
+
+* **Signaling memory pressure**: Call `FlutterEngineNotifyLowMemoryWarning` (or `FlutterEngineProcTable.NotifyLowMemoryWarning` in [embedder.h](https://github.com/flutter/flutter/blob/main/engine/src/flutter/shell/platform/embedder/embedder.h)) when the host platform detects low memory. Internally, the engine:
+  * Calls `Dart_NotifyLowMemory()` in the Dart VM to trigger garbage collection.
+  * Posts a low-memory notification to the raster thread to purge renderer caches (clearing Impeller's render target cache and cached textures, or running deferred cleanup on Skia's `GrDirectContext`).
+  * Dispatches `{"type": "memoryPressure"}` on the `flutter/system` platform channel, which triggers `ServicesBinding.handleMemoryPressure` (clearing `rootBundle`), `PaintingBinding.handleMemoryPressure` (clearing `PaintingBinding.instance.imageCache`), and `WidgetsBindingObserver.didHaveMemoryPressure` callbacks.
+
+  Because these notifications are posted asynchronously across engine threads, memory is not guaranteed to be reclaimed before `FlutterEngineNotifyLowMemoryWarning` returns.
+* **Capping the Dart old-generation heap**: Set `FlutterProjectArgs.dart_old_gen_heap_size` (in MB) to bound the Dart VM's old-generation heap (`> 0` for a limit in MB, `0` for unlimited, `-1` for the Dart VM default). Note that zero-initializing `FlutterProjectArgs` leaves `dart_old_gen_heap_size` as `0` (unlimited) and overrides `--old-gen-heap-size` in `command_line_argv`; set `dart_old_gen_heap_size` explicitly when targeting low-RAM devices.
+* **Engine switches and Dart VM flags**:
+  * Remember that `FlutterProjectArgs.command_line_argv[0]` is interpreted as the executable name and ignored during flag parsing; pass engine switches starting at index `1`.
+  * When using Skia, you can cap the GPU resource cache with `--resource-cache-max-bytes-threshold=<bytes>`.
+  * Flags passed via `--dart-flags` are restricted to the allowlist in [`switches.cc`](https://github.com/flutter/flutter/blob/main/engine/src/flutter/shell/common/switches.cc) (in release builds, only `--enable-isolate-groups` and `--no-enable-isolate-groups` are allowed; disallowed flags terminate startup).
+* **Reclaiming Dart VM memory on shutdown**: Set `FlutterProjectArgs.shutdown_dart_vm_when_done = true` if you want the Dart VM to shut down when the last `FlutterEngine` instance in the process terminates (required before calling `FlutterEngineCollectAOTData`).
+* **Application-side disposal**: In Dart code, observe `WidgetsBindingObserver.didHaveMemoryPressure` to release application caches and explicitly call `.dispose()` on native-backed `dart:ui` objects (such as `Image`, `Picture`, `Scene`, and `Paragraph`) when they are no longer needed rather than relying solely on garbage collection.
+
 While we do not object to teams creating custom builds of the Flutter engine for their purposes, we do not support this configuration. Not supporting it means that we do not commit to any timelines for fixing bugs that may come up in such a configuration, even for customers for which we would usually be willing to make commitments (see the [Issue Hygiene](../contributing/issue_hygiene/README.md) page). It also means that we encourage teams to view such configurations as short-term solutions only and encourage teams to transition away from such configurations at the earliest possible opportunity.
 
 We do not expect custom engine builds to be long-term sustainable. They are not supported on any platform where we plan to be the publisher of a Flutter runtime distinct from the applications that run on the runtime, and they require significant effort to port to our new target platforms such as Web and desktop. There is also an expensive maintenance burden (for example, if we add new features, a custom engine build would need to be updated to support that feature).
