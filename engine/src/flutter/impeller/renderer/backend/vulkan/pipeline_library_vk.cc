@@ -6,6 +6,7 @@
 
 #include <cstdint>
 
+#include "flutter/fml/closure.h"
 #include "flutter/fml/container.h"
 #include "flutter/fml/trace_event.h"
 #include "impeller/base/promise.h"
@@ -21,11 +22,13 @@ PipelineLibraryVK::PipelineLibraryVK(
     const std::shared_ptr<DeviceHolderVK>& device_holder,
     std::shared_ptr<const Capabilities> caps,
     fml::UniqueFD cache_directory,
-    std::shared_ptr<fml::ConcurrentTaskRunner> worker_task_runner)
+    std::shared_ptr<fml::ConcurrentTaskRunner> worker_task_runner,
+    bool is_cache_read_only)
     : device_holder_(device_holder),
       pso_cache_(std::make_shared<PipelineCacheVK>(std::move(caps),
                                                    device_holder,
-                                                   std::move(cache_directory))),
+                                                   std::move(cache_directory),
+                                                   is_cache_read_only)),
       worker_task_runner_(std::move(worker_task_runner)),
       compile_queue_(PipelineCompileQueueVulkan::Create(worker_task_runner_)) {
   FML_DCHECK(worker_task_runner_);
@@ -293,12 +296,32 @@ void PipelineLibraryVK::DidAcquireSurfaceFrame() {
   }
 }
 
-void PipelineLibraryVK::PersistPipelineCacheToDisk() {
-  if (!cache_dirty_.exchange(false)) {
+void PipelineLibraryVK::PersistPipelineCacheToDisk(bool async) {
+  if (!pso_cache_ || pso_cache_->IsReadOnly()) {
     return;
   }
+  const bool was_dirty = cache_dirty_.exchange(false);
+  if (!async) {
+    // Also flush synchronously if an async persist was queued or is still
+    // running, because `cache_dirty_` was cleared when that task was posted
+    // and shutdown may terminate the worker loop before a queued task runs.
+    // `PipelineCacheVK::PersistCacheToDisk` serializes writes on
+    // `persist_mutex_`.
+    if (!was_dirty && pending_async_persists_->load() == 0u) {
+      return;
+    }
+    pso_cache_->PersistCacheToDisk();
+    return;
+  }
+  if (!was_dirty) {
+    return;
+  }
+  pending_async_persists_->fetch_add(1u);
   worker_task_runner_->PostTask(
-      [weak_cache = decltype(pso_cache_)::weak_type(pso_cache_)]() {
+      [weak_cache = decltype(pso_cache_)::weak_type(pso_cache_),
+       pending = pending_async_persists_]() {
+        fml::ScopedCleanupClosure decrement(
+            [&pending]() { pending->fetch_sub(1u); });
         auto cache = weak_cache.lock();
         if (!cache) {
           return;

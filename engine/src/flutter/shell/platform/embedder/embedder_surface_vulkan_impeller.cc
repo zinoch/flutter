@@ -30,7 +30,9 @@ EmbedderSurfaceVulkanImpeller::EmbedderSurfaceVulkanImpeller(
     VkQueue queue,
     const VulkanDispatchTable& vulkan_dispatch_table,
     std::shared_ptr<EmbedderExternalViewEmbedder> external_view_embedder,
-    impeller::Flags impeller_flags)
+    impeller::Flags impeller_flags,
+    fml::UniqueFD cache_directory,
+    bool is_cache_read_only)
     : vk_(fml::MakeRefCounted<vulkan::VulkanProcTable>(
           vulkan_dispatch_table.get_instance_proc_address)),
       vulkan_dispatch_table_(vulkan_dispatch_table),
@@ -55,6 +57,8 @@ EmbedderSurfaceVulkanImpeller::EmbedderSurfaceVulkanImpeller(
   settings.shader_libraries_data = shader_mappings;
   settings.proc_address_callback =
       vulkan_dispatch_table.get_instance_proc_address;
+  settings.cache_directory = std::move(cache_directory);
+  settings.cache_directory_read_only = is_cache_read_only;
   settings.flags = impeller_flags;
 
   impeller::ContextVK::EmbedderData data;

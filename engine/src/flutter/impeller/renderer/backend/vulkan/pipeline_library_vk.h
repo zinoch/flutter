@@ -35,14 +35,16 @@ class PipelineLibraryVK final
   ///        the pipeline cache.
   void DidAcquireSurfaceFrame();
 
-  /// @brief Asynchronously persists the Vulkan pipeline cache to disk if
-  ///        pipelines have been created since the last persist was posted.
+  /// @brief Persists the Vulkan pipeline cache to disk if pipelines have been
+  ///        created since the last persist.
   ///
-  ///        Called from `DidAcquireSurfaceFrame` and
-  ///        `SurfaceContextVK::TeardownSwapchain` (on the raster thread in
-  ///        Flutter). The persist itself is posted to the context's concurrent
-  ///        worker threads (see `PipelineCacheVK::PersistCacheToDisk`).
-  void PersistPipelineCacheToDisk();
+  ///        Called from `DidAcquireSurfaceFrame`,
+  ///        `SurfaceContextVK::TeardownSwapchain`, and
+  ///        `GPUSurfaceVulkanImpeller::~GPUSurfaceVulkanImpeller` (on the
+  ///        raster thread in Flutter). When `async` is true, the persist is
+  ///        posted to the context's concurrent worker threads (see
+  ///        `PipelineCacheVK::PersistCacheToDisk`).
+  void PersistPipelineCacheToDisk(bool async = true);
 
   const std::shared_ptr<PipelineCacheVK>& GetPSOCache() const;
 
@@ -64,13 +66,18 @@ class PipelineLibraryVK final
   /// Set on the thread that creates the pipeline, and cleared when a persist
   /// is posted.
   std::atomic_bool cache_dirty_ = false;
+  /// Number of asynchronous persist tasks posted to `worker_task_runner_` that
+  /// have not yet finished executing.
+  std::shared_ptr<std::atomic_size_t> pending_async_persists_ =
+      std::make_shared<std::atomic_size_t>(0u);
   std::shared_ptr<PipelineCompileQueueVulkan> compile_queue_;
 
   PipelineLibraryVK(
       const std::shared_ptr<DeviceHolderVK>& device_holder,
       std::shared_ptr<const Capabilities> caps,
       fml::UniqueFD cache_directory,
-      std::shared_ptr<fml::ConcurrentTaskRunner> worker_task_runner);
+      std::shared_ptr<fml::ConcurrentTaskRunner> worker_task_runner,
+      bool is_cache_read_only = false);
 
   // |PipelineLibrary|
   bool IsValid() const override;

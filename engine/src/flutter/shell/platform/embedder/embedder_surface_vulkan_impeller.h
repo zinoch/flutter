@@ -5,6 +5,7 @@
 #ifndef FLUTTER_SHELL_PLATFORM_EMBEDDER_EMBEDDER_SURFACE_VULKAN_IMPELLER_H_
 #define FLUTTER_SHELL_PLATFORM_EMBEDDER_EMBEDDER_SURFACE_VULKAN_IMPELLER_H_
 
+#include "flutter/fml/unique_fd.h"
 #include "flutter/shell/common/context_options.h"
 #include "flutter/shell/gpu/gpu_surface_vulkan.h"
 #include "flutter/shell/gpu/gpu_surface_vulkan_delegate.h"
@@ -42,7 +43,9 @@ class EmbedderSurfaceVulkanImpeller final : public EmbedderSurface,
       VkQueue queue,
       const VulkanDispatchTable& vulkan_dispatch_table,
       std::shared_ptr<EmbedderExternalViewEmbedder> external_view_embedder,
-      impeller::Flags impeller_flags = {});
+      impeller::Flags impeller_flags = {},
+      fml::UniqueFD cache_directory = {},
+      bool is_cache_read_only = false);
 
   ~EmbedderSurfaceVulkanImpeller() override;
 
