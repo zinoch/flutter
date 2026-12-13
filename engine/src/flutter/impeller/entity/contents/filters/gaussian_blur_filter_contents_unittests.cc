@@ -668,5 +668,74 @@ TEST(GaussianBlurFilterContentsTest, ChopHugeBlurs) {
   EXPECT_TRUE(frag_kernel_samples.sample_count <= kGaussianBlurMaxKernelSize);
 }
 
+TEST_P(GaussianBlurFilterContentsTest, EdgeTouchingBackdropFilterCropsSubpass) {
+  std::shared_ptr<Texture> texture = MakeTexture(ISize(1000, 1000));
+  auto contents = std::make_unique<GaussianBlurFilterContents>(
+      /*sigma_x=*/2.0f, /*sigma_y=*/2.0f, Entity::TileMode::kClamp,
+      /*bounds=*/std::nullopt, FilterContents::BlurStyle::kNormal,
+      /*mask_geometry=*/nullptr);
+  contents->SetInputs({FilterInput::Make(texture)});
+  ContentContext& renderer = GetContentContext();
+
+  // Simulate a full-width 30px-tall BackdropFilter pinned to the bottom edge of
+  // a 1000x1000 parent pass. Its blur halo overhangs the left, right, and
+  // bottom edges of the parent snapshot.
+  Entity entity;
+  entity.SetTransform(Matrix::MakeTranslation({0, -970, 0}));
+  Rect coverage_hint = Rect::MakeXYWH(0, 0, 1000, 30);
+
+  std::optional<Entity> result =
+      contents->GetEntity(renderer, entity, coverage_hint);
+  ASSERT_TRUE(result.has_value());
+  std::optional<Rect> result_coverage = result->GetCoverage();
+  ASSERT_TRUE(result_coverage.has_value());
+  EXPECT_TRUE(result_coverage->Contains(coverage_hint));
+
+  auto texture_contents =
+      std::static_pointer_cast<TextureContents>(result->GetContents());
+  ASSERT_TRUE(texture_contents);
+  ASSERT_TRUE(texture_contents->GetTexture());
+  ISize blur_texture_size = texture_contents->GetTexture()->GetSize();
+  // The blur subpass should be cropped to the 30px band + blur halo rather than
+  // allocating a 1000px-tall full-parent texture.
+  EXPECT_GT(blur_texture_size.height, 0);
+  EXPECT_LE(blur_texture_size.height, 60);
+}
+
+TEST_P(GaussianBlurFilterContentsTest,
+       EdgeTouchingDownsampledBackdropFilterCropsSubpassWithNegativeCoords) {
+  std::shared_ptr<Texture> texture = MakeTexture(ISize(1000, 1000));
+  // sigma=16 uses a 1/4x downsample factor (divisor=4) and blur radius ~37px,
+  // exercising negative-coordinate FloorToDivisible alignment on the
+  // overhanging left edge.
+  auto contents = std::make_unique<GaussianBlurFilterContents>(
+      /*sigma_x=*/16.0f, /*sigma_y=*/16.0f, Entity::TileMode::kClamp,
+      /*bounds=*/std::nullopt, FilterContents::BlurStyle::kNormal,
+      /*mask_geometry=*/nullptr);
+  contents->SetInputs({FilterInput::Make(texture)});
+  ContentContext& renderer = GetContentContext();
+
+  Entity entity;
+  entity.SetTransform(Matrix::MakeTranslation({0, -973, 0}));
+  Rect coverage_hint = Rect::MakeXYWH(0, 0, 1000, 27);
+
+  std::optional<Entity> result =
+      contents->GetEntity(renderer, entity, coverage_hint);
+  ASSERT_TRUE(result.has_value());
+  std::optional<Rect> result_coverage = result->GetCoverage();
+  ASSERT_TRUE(result_coverage.has_value());
+  EXPECT_TRUE(result_coverage->Contains(coverage_hint));
+
+  auto texture_contents =
+      std::static_pointer_cast<TextureContents>(result->GetContents());
+  ASSERT_TRUE(texture_contents);
+  ASSERT_TRUE(texture_contents->GetTexture());
+  ISize blur_texture_size = texture_contents->GetTexture()->GetSize();
+  // Downsampled band height is ~(27 + 2 * 37) / 4 ~= 26px, far smaller than
+  // the uncropped ~(1000 + 2 * 37) / 4 ~= 269px full-parent blur texture.
+  EXPECT_GT(blur_texture_size.height, 0);
+  EXPECT_LE(blur_texture_size.height, 50);
+}
+
 }  // namespace testing
 }  // namespace impeller

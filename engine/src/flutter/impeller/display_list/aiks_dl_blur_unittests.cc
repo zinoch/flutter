@@ -1710,6 +1710,60 @@ TEST_P(AiksTest, BackdropGroupUsesCoverageUnionSnapshot) {
   EXPECT_LE(full_sized_targets, 2u);
 }
 
+// Regression test for https://github.com/flutter/flutter/issues/198336.
+TEST_P(AiksTest, EdgeTouchingBackdropGroupDifferentSigmasCropTargets) {
+  auto image = DlImageImpeller::Make(CreateTextureForFixture("kalimba.jpg"));
+
+  DisplayListBuilder builder;
+
+  DlPaint paint;
+  builder.DrawImage(image, DlPoint(0.0, 0.0), DlImageSampling::kNearestNeighbor,
+                    &paint);
+
+  // Four full-width 30px-tall grouped backdrop blur bands pinned to the bottom
+  // edge of the 1000x1000 canvas, each with a distinct sigma so the group
+  // cannot collapse to a single shared filtered snapshot.
+  const std::array<Scalar, 4> sigmas = {1.0f, 2.5f, 5.0f, 10.0f};
+  for (size_t i = 0; i < sigmas.size(); ++i) {
+    builder.Save();
+    builder.ClipRect(
+        DlRect::MakeXYWH(0, static_cast<Scalar>(880 + (i * 30)), 1000, 30));
+
+    DlPaint save_paint;
+    save_paint.setBlendMode(DlBlendMode::kSrc);
+    auto backdrop_filter =
+        DlImageFilter::MakeBlur(sigmas[i], sigmas[i], DlTileMode::kClamp);
+    builder.SaveLayer(std::nullopt, &save_paint, backdrop_filter.get(),
+                      /*backdrop_id=*/1);
+    builder.Restore();
+    builder.Restore();
+  }
+
+  AiksContext renderer(GetContext(), nullptr);
+  auto output = DisplayListToTexture(builder.Build(), {1000, 1000}, renderer);
+  EXPECT_TRUE(output);
+
+  // Verify the intermediate blur render targets were cropped to the band
+  // heights rather than allocating full 1000px-tall canvas textures per band.
+  auto cache = std::static_pointer_cast<RenderTargetCache>(
+      renderer.GetContentContext().GetRenderTargetCache());
+  bool found_cropped_blur_target = false;
+  size_t full_height_targets = 0;
+  for (auto it = cache->GetRenderTargetDataBegin();
+       it != cache->GetRenderTargetDataEnd(); ++it) {
+    ISize size = it->render_target.GetRenderTargetSize();
+    if (size.height >= 1000) {
+      full_height_targets++;
+    } else if (size.height > 0 && size.height <= 150) {
+      found_cropped_blur_target = true;
+    }
+  }
+  EXPECT_TRUE(found_cropped_blur_target);
+  // Only the root pass / flipped backdrop textures are full height (at most 2);
+  // each band's blur subpasses are cropped to the clipped band + blur halo.
+  EXPECT_LE(full_height_targets, 2u);
+}
+
 TEST_P(AiksTest, BlurGradientWithOpacity) {
   DisplayListBuilder builder;
   builder.Scale(GetContentScale().x, GetContentScale().y);

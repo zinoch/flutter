@@ -164,19 +164,20 @@ Quad CalculateSnapshotUVs(
   Quad blur_uvs = {Point(0, 0), Point(1, 0), Point(0, 1), Point(1, 1)};
   FML_DCHECK(input_snapshot.transform.IsTranslationScaleOnly());
   if (source_expanded_coverage_hint.has_value() &&
-      input_snapshot_coverage.has_value()) {
+      input_snapshot_coverage.has_value() &&
+      !input_snapshot_coverage->IsEmpty()) {
     // Only process the uvs where the blur is happening, not the whole texture.
-    std::optional<Rect> uvs =
-        MakeReferenceUVs(input_snapshot_coverage.value(),
-                         source_expanded_coverage_hint.value())
-            .Intersection(Rect::MakeSize(Size(1, 1)));
-    FML_DCHECK(uvs.has_value());
-    if (uvs.has_value()) {
-      blur_uvs[0] = uvs->GetLeftTop();
-      blur_uvs[1] = uvs->GetRightTop();
-      blur_uvs[2] = uvs->GetLeftBottom();
-      blur_uvs[3] = uvs->GetRightBottom();
-    }
+    // Do not intersect with [0, 1] x [0, 1]: when the expanded coverage hint
+    // extends past a snapshot edge (for example, a BackdropFilter touching an
+    // edge of its parent pass), out-of-range UVs preserve the affine mapping
+    // and let the sampler tile mode (or bounded/GLES shader) handle edge
+    // pixels, matching the full-snapshot path.
+    Rect uvs = MakeReferenceUVs(input_snapshot_coverage.value(),
+                                source_expanded_coverage_hint.value());
+    blur_uvs[0] = uvs.GetLeftTop();
+    blur_uvs[1] = uvs.GetRightTop();
+    blur_uvs[2] = uvs.GetLeftBottom();
+    blur_uvs[3] = uvs.GetRightBottom();
   }
   return blur_uvs;
 }
@@ -185,26 +186,14 @@ Scalar CeilToDivisible(Scalar val, Scalar divisor) {
   if (divisor == 0.0f) {
     return val;
   }
-
-  Scalar remainder = fmod(val, divisor);
-  if (remainder != 0.0f) {
-    return val + (divisor - remainder);
-  } else {
-    return val;
-  }
+  return std::ceil(val / divisor) * divisor;
 }
 
 Scalar FloorToDivisible(Scalar val, Scalar divisor) {
   if (divisor == 0.0f) {
     return val;
   }
-
-  Scalar remainder = fmod(val, divisor);
-  if (remainder != 0.0f) {
-    return val - remainder;
-  } else {
-    return val;
-  }
+  return std::floor(val / divisor) * divisor;
 }
 
 // Precomputes the line equation parameters for a quadrilateral's bounds.
@@ -306,98 +295,126 @@ DownsamplePassArgs CalculateDownsamplePassArgs(
   //   !input_snapshot->GetCoverage()->Expand(-local_padding)
   //     .Contains(coverage_hint.value()))
 
+  auto input_snapshot_size = input_snapshot.texture->GetSize();
+  Rect source_rect = Rect::MakeSize(input_snapshot_size);
+  Rect source_rect_padded = source_rect.Expand(padding);
+  Vector2 full_downsampled_size =
+      source_rect_padded.GetSize() * downsample_scalar;
+  ISize full_subpass_size =
+      ISize(ceil(full_downsampled_size.x), ceil(full_downsampled_size.y));
+
   std::optional<Rect> snapshot_coverage = input_snapshot.GetCoverage();
   if (input_snapshot.transform.Equals(snapshot_entity.GetTransform()) &&
       source_expanded_coverage_hint.has_value() &&
-      snapshot_coverage.has_value() &&
-      snapshot_coverage->Contains(source_expanded_coverage_hint.value())) {
-    // If the snapshot's transform is the identity transform and we have
-    // coverage hint that fits inside of the snapshots coverage that means the
-    // coverage hint was ignored so we will trim out the area we are interested
-    // in the down-sample pass. This usually means we have a backdrop image
-    // filter.
-    //
-    // The region we cut out will be aligned with the down-sample divisor to
-    // avoid pixel alignment problems that create shimmering.
-    int32_t divisor = std::round(1.0f / desired_scalar);
-    Rect aligned_coverage_hint = Rect::MakeLTRB(
-        FloorToDivisible(source_expanded_coverage_hint->GetLeft(), divisor),
-        FloorToDivisible(source_expanded_coverage_hint->GetTop(), divisor),
-        source_expanded_coverage_hint->GetRight(),
-        source_expanded_coverage_hint->GetBottom());
-    aligned_coverage_hint = Rect::MakeXYWH(
-        aligned_coverage_hint.GetX(), aligned_coverage_hint.GetY(),
-        CeilToDivisible(aligned_coverage_hint.GetWidth(), divisor),
-        CeilToDivisible(aligned_coverage_hint.GetHeight(), divisor));
-    ISize source_size = ISize(aligned_coverage_hint.GetSize().width,
-                              aligned_coverage_hint.GetSize().height);
-    Vector2 downsampled_size = source_size * downsample_scalar;
-    Scalar int_part;
-    FML_DCHECK(std::modf(downsampled_size.x, &int_part) == 0.0f);
-    FML_DCHECK(std::modf(downsampled_size.y, &int_part) == 0.0f);
-    (void)int_part;
-    ISize subpass_size = ISize(downsampled_size.x, downsampled_size.y);
-    Vector2 effective_scalar = Vector2(subpass_size) / source_size;
-    FML_DCHECK(effective_scalar == downsample_scalar);
+      snapshot_coverage.has_value() && !snapshot_coverage->IsEmpty()) {
+    // If the snapshot's transform matches the snapshot entity and we have a
+    // coverage hint that crops the padded snapshot coverage, that means the
+    // coverage hint was ignored when creating the snapshot (typically for a
+    // backdrop image filter), so trim out only the needed region in the
+    // down-sample pass. Intersecting with padded_snapshot_coverage allows
+    // edge-touching backdrop filters (whose blur halo extends past
+    // snapshot_coverage) to crop the parent texture instead of blurring the
+    // entire parent pass.
+    Rect padded_snapshot_coverage =
+        source_rect_padded.TransformBounds(input_snapshot.transform);
+    std::optional<Rect> cropped_coverage =
+        source_expanded_coverage_hint->Intersection(padded_snapshot_coverage);
+    if (cropped_coverage.has_value() && !cropped_coverage->IsEmpty() &&
+        cropped_coverage->Area() < padded_snapshot_coverage.Area()) {
+      // Align the region relative to the snapshot's origin in down-sample
+      // divisor units so the sampling grid stays locked to the input texture's
+      // pixels even when a backdrop filter moves or its parent pass resizes,
+      // preventing pixel-alignment shimmer.
+      int32_t divisor = std::round(1.0f / desired_scalar);
+      Point snapshot_origin = snapshot_coverage->GetOrigin();
+      Rect relative_coverage = cropped_coverage->Shift(-snapshot_origin);
+      Scalar aligned_left =
+          FloorToDivisible(relative_coverage.GetLeft(), divisor);
+      Scalar aligned_top =
+          FloorToDivisible(relative_coverage.GetTop(), divisor);
+      Scalar aligned_right =
+          CeilToDivisible(relative_coverage.GetRight(), divisor);
+      Scalar aligned_bottom =
+          CeilToDivisible(relative_coverage.GetBottom(), divisor);
+      Scalar aligned_width = aligned_right - aligned_left;
+      Scalar aligned_height = aligned_bottom - aligned_top;
+      ISize source_size =
+          ISize(static_cast<int64_t>(std::round(aligned_width)),
+                static_cast<int64_t>(std::round(aligned_height)));
+      Vector2 downsampled_size = source_size * downsample_scalar;
+      ISize subpass_size =
+          ISize(static_cast<int64_t>(std::round(downsampled_size.x)),
+                static_cast<int64_t>(std::round(downsampled_size.y)));
 
-    Quad uvs = CalculateSnapshotUVs(input_snapshot, aligned_coverage_hint);
-    std::optional<Quad> uv_bounds;
-    if (source_bounds.has_value()) {
-      uv_bounds = MakeReferenceUVs(input_snapshot.GetCoverage().value(),
-                                   source_bounds.value());
+      if (!subpass_size.IsEmpty() &&
+          subpass_size.Area() < full_subpass_size.Area()) {
+        Scalar int_part;
+        FML_DCHECK(std::modf(downsampled_size.x, &int_part) == 0.0f);
+        FML_DCHECK(std::modf(downsampled_size.y, &int_part) == 0.0f);
+        (void)int_part;
+        Vector2 effective_scalar = Vector2(subpass_size) / source_size;
+        FML_DCHECK(effective_scalar == downsample_scalar);
+
+        Rect aligned_coverage_hint = Rect::MakeXYWH(
+            aligned_left + snapshot_origin.x, aligned_top + snapshot_origin.y,
+            aligned_width, aligned_height);
+        Quad uvs = CalculateSnapshotUVs(input_snapshot, aligned_coverage_hint);
+        std::optional<Quad> uv_bounds;
+        if (source_bounds.has_value()) {
+          uv_bounds = MakeReferenceUVs(snapshot_coverage.value(),
+                                       source_bounds.value());
+        }
+        return {
+            .subpass_size = subpass_size,
+            .uvs = uvs,
+            .uv_bounds = uv_bounds,
+            .effective_scalar = effective_scalar,
+            .transform =
+                Matrix::MakeTranslation({aligned_coverage_hint.GetX(),
+                                         aligned_coverage_hint.GetY(), 0}),
+        };
+      }
     }
-    return {
-        .subpass_size = subpass_size,
-        .uvs = uvs,
-        .uv_bounds = uv_bounds,
-        .effective_scalar = effective_scalar,
-        .transform = Matrix::MakeTranslation(
-            {aligned_coverage_hint.GetX(), aligned_coverage_hint.GetY(), 0})};
-  } else {
-    //////////////////////////////////////////////////////////////////////////////
-    auto input_snapshot_size = input_snapshot.texture->GetSize();
-    Rect source_rect = Rect::MakeSize(input_snapshot_size);
-    Rect source_rect_padded = source_rect.Expand(padding);
-    Vector2 downsampled_size = source_rect_padded.GetSize() * downsample_scalar;
-    ISize subpass_size =
-        ISize(ceil(downsampled_size.x), ceil(downsampled_size.y));
-    Vector2 divisible_size(CeilToDivisible(source_rect_padded.GetSize().width,
-                                           1.0 / downsample_scalar.x),
-                           CeilToDivisible(source_rect_padded.GetSize().height,
-                                           1.0 / downsample_scalar.y));
-    // Only make the padding divisible if we already have padding.  If we don't
-    // have padding adding more can add artifacts to hard blur edges.
-    Vector2 divisible_padding(
-        padding.x > 0
-            ? padding.x +
-                  (divisible_size.x - source_rect_padded.GetSize().width) / 2.0
-            : 0.f,
-        padding.y > 0
-            ? padding.y +
-                  (divisible_size.y - source_rect_padded.GetSize().height) / 2.0
-            : 0.f);
-    source_rect_padded = source_rect.Expand(divisible_padding);
-
-    Vector2 effective_scalar =
-        Vector2(subpass_size) / source_rect_padded.GetSize();
-    Quad uvs = GaussianBlurFilterContents::CalculateUVs(
-        input, snapshot_entity, source_rect_padded, input_snapshot_size);
-    std::optional<Quad> uv_bounds;
-    if (source_bounds.has_value()) {
-      uv_bounds = MakeReferenceUVs(
-          source_rect,
-          input_snapshot.transform.Invert().Transform(source_bounds.value()));
-    }
-
-    return {
-        .subpass_size = subpass_size,
-        .uvs = uvs,
-        .uv_bounds = uv_bounds,
-        .effective_scalar = effective_scalar,
-        .transform = input_snapshot.transform *
-                     Matrix::MakeTranslation(-divisible_padding),
-    };
   }
+
+  //////////////////////////////////////////////////////////////////////////////
+  ISize subpass_size = full_subpass_size;
+  Vector2 divisible_size(CeilToDivisible(source_rect_padded.GetSize().width,
+                                         1.0 / downsample_scalar.x),
+                         CeilToDivisible(source_rect_padded.GetSize().height,
+                                         1.0 / downsample_scalar.y));
+  // Only make the padding divisible if we already have padding.  If we don't
+  // have padding adding more can add artifacts to hard blur edges.
+  Vector2 divisible_padding(
+      padding.x > 0
+          ? padding.x +
+                (divisible_size.x - source_rect_padded.GetSize().width) / 2.0
+          : 0.f,
+      padding.y > 0
+          ? padding.y +
+                (divisible_size.y - source_rect_padded.GetSize().height) / 2.0
+          : 0.f);
+  source_rect_padded = source_rect.Expand(divisible_padding);
+
+  Vector2 effective_scalar =
+      Vector2(subpass_size) / source_rect_padded.GetSize();
+  Quad uvs = GaussianBlurFilterContents::CalculateUVs(
+      input, snapshot_entity, source_rect_padded, input_snapshot_size);
+  std::optional<Quad> uv_bounds;
+  if (source_bounds.has_value()) {
+    uv_bounds = MakeReferenceUVs(
+        source_rect,
+        input_snapshot.transform.Invert().Transform(source_bounds.value()));
+  }
+
+  return {
+      .subpass_size = subpass_size,
+      .uvs = uvs,
+      .uv_bounds = uv_bounds,
+      .effective_scalar = effective_scalar,
+      .transform = input_snapshot.transform *
+                   Matrix::MakeTranslation(-divisible_padding),
+  };
 }
 
 /// Makes a subpass that will render the scaled down input and add the
