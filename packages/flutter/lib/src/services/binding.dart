@@ -168,7 +168,7 @@ mixin ServicesBinding on BindingBase, SchedulerBinding {
   void handleMemoryPressure() {
     rootBundle.clear();
     if (!kReleaseMode) {
-      postEvent('Flutter.MemoryPressure', <String, dynamic>{});
+      postEvent('Flutter.MemoryPressure', const <String, dynamic>{});
     }
   }
 

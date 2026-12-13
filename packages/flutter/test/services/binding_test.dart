@@ -142,17 +142,29 @@ void main() {
     expect(flutterAssetsCallCount, 4);
   });
 
-  test('didHaveMemoryPressure posts Flutter.MemoryPressure event', () async {
+  test('handleMemoryPressure posts Flutter.MemoryPressure event', () async {
     binding.eventsDispatched.clear();
+
+    final ByteData unrelatedMessage = const JSONMessageCodec().encodeMessage(<String, dynamic>{
+      'type': 'fontsChange',
+    })!;
+    await binding.defaultBinaryMessenger.handlePlatformMessage(
+      'flutter/system',
+      unrelatedMessage,
+      (_) {},
+    );
+    expect(binding.getEventsDispatched('Flutter.MemoryPressure'), isEmpty);
 
     final ByteData message = const JSONMessageCodec().encodeMessage(<String, dynamic>{
       'type': 'memoryPressure',
     })!;
     await binding.defaultBinaryMessenger.handlePlatformMessage('flutter/system', message, (_) {});
+    await binding.defaultBinaryMessenger.handlePlatformMessage('flutter/system', message, (_) {});
 
     final List<Map<String, dynamic>> events = binding.getEventsDispatched('Flutter.MemoryPressure');
-    expect(events, hasLength(1));
-    expect(events.single, isEmpty);
+    expect(events, hasLength(2));
+    expect(events[0], isEmpty);
+    expect(events[1], isEmpty);
   });
 
   test('initInstances sets a default method call handler for SystemChannels.textInput', () async {
