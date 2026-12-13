@@ -43,6 +43,8 @@ $license2
 
 class TestBinding extends BindingBase with SchedulerBinding, ServicesBinding {
   ViewFocusEvent? lastFocusEvent;
+  final Map<String, List<Map<String, dynamic>>> eventsDispatched =
+      <String, List<Map<String, dynamic>>>{};
 
   @override
   TestDefaultBinaryMessenger get defaultBinaryMessenger =>
@@ -64,6 +66,15 @@ class TestBinding extends BindingBase with SchedulerBinding, ServicesBinding {
   void handleViewFocusChanged(ViewFocusEvent event) {
     super.handleViewFocusChanged(event);
     lastFocusEvent = event;
+  }
+
+  @override
+  void postEvent(String eventKind, Map<String, dynamic> eventData) {
+    getEventsDispatched(eventKind).add(eventData);
+  }
+
+  List<Map<String, dynamic>> getEventsDispatched(String eventKind) {
+    return eventsDispatched.putIfAbsent(eventKind, () => <Map<String, dynamic>>[]);
   }
 }
 
@@ -129,6 +140,19 @@ void main() {
     expect(flutterAssetsCallCount, 4);
     await rootBundle.loadString('test_asset2');
     expect(flutterAssetsCallCount, 4);
+  });
+
+  test('didHaveMemoryPressure posts Flutter.MemoryPressure event', () async {
+    binding.eventsDispatched.clear();
+
+    final ByteData message = const JSONMessageCodec().encodeMessage(<String, dynamic>{
+      'type': 'memoryPressure',
+    })!;
+    await binding.defaultBinaryMessenger.handlePlatformMessage('flutter/system', message, (_) {});
+
+    final List<Map<String, dynamic>> events = binding.getEventsDispatched('Flutter.MemoryPressure');
+    expect(events, hasLength(1));
+    expect(events.single, isEmpty);
   });
 
   test('initInstances sets a default method call handler for SystemChannels.textInput', () async {

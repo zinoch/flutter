@@ -159,10 +159,17 @@ mixin ServicesBinding on BindingBase, SchedulerBinding {
   ///
   /// This method exposes the `memoryPressure` notification from
   /// [SystemChannels.system].
+  ///
+  /// In non-release builds, this also posts a `Flutter.MemoryPressure` event
+  /// via [postEvent] so developer tools such as DevTools can observe memory
+  /// pressure notifications.
   @protected
   @mustCallSuper
   void handleMemoryPressure() {
     rootBundle.clear();
+    if (!kReleaseMode) {
+      postEvent('Flutter.MemoryPressure', <String, dynamic>{});
+    }
   }
 
   /// Handler called for messages received on the [SystemChannels.system]
